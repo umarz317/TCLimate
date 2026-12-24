@@ -33,6 +33,10 @@ public actor CloudClient {
         session = URLSession(configuration: configuration, delegate: CloudSessionDelegate(), delegateQueue: nil)
     }
 
+    deinit {
+        session.invalidateAndCancel()
+    }
+
     public func login(email: String, password: String, region: AccountRegion = .singapore) async throws {
         self.email = email.trimmingCharacters(in: .whitespacesAndNewlines)
         self.password = password
@@ -179,11 +183,7 @@ public actor CloudClient {
     }
 
     private func runLive(_ continuation: AsyncStream<LiveEvent>.Continuation) async {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 25
-        configuration.urlCache = nil
-        let live = URLSession(configuration: configuration, delegate: CloudSessionDelegate(), delegateQueue: nil)
-        defer { live.invalidateAndCancel(); continuation.finish() }
+        defer { continuation.finish() }
         var delay = 2.0, refusals = 0
         while !Task.isCancelled {
             var subscribed = false
@@ -195,6 +195,10 @@ public actor CloudClient {
                 let unitIDs = Set(things.keys)
                 let topics = unitIDs.map { "$aws/things/\($0)/shadow/update/documents" }
                 let url = SigV4.presignedMQTTURL(host: "data-ats.iot.\(awsRegion).amazonaws.com", credentials: credentials, region: awsRegion)
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.timeoutIntervalForRequest = 25
+                configuration.urlCache = nil
+                let live = URLSession(configuration: configuration, delegate: CloudSessionDelegate(), delegateQueue: nil)
                 let connection = MQTTConnection(url: url, session: live)
                 let started = Date()
                 // A network drop (Wi-Fi handoff, router restart) can leave the socket open but dead. The broker answers
@@ -216,7 +220,11 @@ public actor CloudClient {
                         try? await connection.ping()
                     }
                 }
-                defer { pinger.cancel(); connection.close() }
+                defer {
+                    pinger.cancel()
+                    connection.close()
+                    live.invalidateAndCancel()
+                }
                 subscribed = try await connection.open(clientID: "tclimate-\(UUID().uuidString.prefix(8).lowercased())", topics: topics) > 0
                 guard subscribed else { throw MQTTError.refused }
                 refusals = 0

@@ -11,6 +11,8 @@ struct AirPanel: View {
     @AppStorage("selectedDeviceID") private var selectedDeviceID = ""
     private let poll = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
+    private static let accordionAnimation = Animation.easeOut(duration: 0.16)
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -18,22 +20,20 @@ struct AirPanel: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     content
+                        .frame(width: 380)
                         .environment(\.scrollToSection) { id in
-                            // Only when the content outgrows the cap; otherwise the panel is still growing to fit it,
-                            // and scrolling mid-growth would bounce the content up and back down.
                             guard (contentHeight ?? 0) > heightCap else { return }
-                            withAnimation(.snappy) { proxy.scrollTo(id, anchor: .top) }
+                            withAnimation(Self.accordionAnimation) { proxy.scrollTo(id, anchor: .top) }
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            // While shown, changes animate with the content's own spring and the window follows every
-                            // frame, so nothing is clipped or left empty. While hidden they apply at once.
-                            let animate = contentHeight != nil && panel.isShown
-                            withTransaction(Transaction(animation: animate ? .snappy : nil)) { contentHeight = height }
+                            let rounded = height.rounded(.up)
+                            guard rounded != contentHeight else { return }
+                            contentHeight = rounded
                         }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicators(.hidden)
-                .modifier(AnimatedHeight(height: contentHeight.map { min($0, heightCap) }))
+                .frame(height: contentHeight.map { min($0, heightCap) })
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if (contentHeight ?? 0) > 0 { panel.onHeightChange($0) } }
@@ -179,7 +179,7 @@ struct AirPanel: View {
         }
         if store.devices.count > 1 { DeviceSwitcher(devices: store.devices, selection: $selectedDeviceID) }
         if let device = store.devices.first(where: { $0.id == selectedDeviceID }) ?? store.devices.first {
-            DeviceCard(energyStore: store, device: device, showsName: store.devices.count < 2, pending: store.pendingDevices.contains(device.id),
+            DeviceCard(energyStore: store, device: device, showsName: store.devices.count < 2, isVisible: panel.isShown, pending: store.pendingDevices.contains(device.id),
                        unconfirmed: store.unconfirmedDevices.contains(device.id)) { command in
                 store.send(command, to: device)
             }
@@ -585,6 +585,8 @@ private struct DeviceCard: View {
     let device: AirConditioner
     /// False when the unit switcher above already names this unit; the status becomes the heading instead.
     let showsName: Bool
+    /// False while the menu bar panel is hidden, so the hero animation does not render off-screen.
+    let isVisible: Bool
     let pending: Bool
     let unconfirmed: Bool
     /// Changes show instantly (the store predicts the result), so controls stay live while the cloud confirms.
@@ -613,7 +615,7 @@ private struct DeviceCard: View {
                 powerButton
             }
             .frame(minHeight: 32) // Room for a second line, so "Syncing…" appearing doesn't resize the panel.
-            ACHero(running: active, speed: airflowSpeed, unitID: device.id,
+            ACHero(running: active, isVisible: isVisible, speed: airflowSpeed, unitID: device.id,
                    vertical: device.airflow(.vertical), horizontal: device.airflow(.horizontal),
                    // The display follows the slider while dragging, not just the confirmed target.
                    readout: device.isOnline ? (draftTemperature ?? device.targetTemperature).map { String(format: "%.0f", $0) } : nil,
@@ -736,11 +738,11 @@ private struct DeviceCard: View {
 
     private func sectionHeader(_ title: String, id: String, summary: String?, expanded: Bool, toggle: @escaping () -> Void) -> some View {
         Button {
-            withAnimation(.snappy) { toggle() }
+            withAnimation(.easeOut(duration: 0.16)) { toggle() }
             // Opening a section: wait one layout pass, then bring it to the top of the panel.
             if !expanded {
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(80))
+                    try? await Task.sleep(for: .milliseconds(30))
                     scrollToSection(id)
                 }
             }
@@ -1110,7 +1112,6 @@ private extension ACFeature {
     }
 }
 
-
 private struct EnergyChart: View {
     let report: EnergyReport
     /// The day whose details show under the chart; tap a bar to pick it, tap again to clear.
@@ -1353,6 +1354,7 @@ private enum Haptic {
 /// The airflow follows the mode: cool particles, wavy warm air, slower dry air.
 private struct ACHero: View {
     let running: Bool
+    var isVisible: Bool = true
     var speed: Double = 1
     /// Remembers where this unit's flap and fins were left, across stops and reopening the panel.
     var unitID = ""
@@ -1376,7 +1378,7 @@ private struct ACHero: View {
     private static let wispsPerStream = 3
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion || (!running && !transitioning))) { context in
+        TimelineView(.animation(paused: !isVisible || reduceMotion || (!running && !transitioning))) { context in
             Canvas { canvas, size in draw(&canvas, size: size, now: context.date) } symbols: {
                 Image(systemName: mode?.symbol ?? "a.circle")
                     .font(.system(size: 7.5, weight: .semibold))
@@ -1638,15 +1640,3 @@ private struct ACHero: View {
         }
     }
 }
-
-/// A frame height that animates through layout (not just rendering), so geometry readers above it,
-/// and the window sized from them, see each mid-animation height.
-private struct AnimatedHeight: ViewModifier, Animatable {
-    var height: CGFloat?
-    var animatableData: CGFloat {
-        get { height ?? 0 }
-        set { if height != nil { height = newValue } }
-    }
-    func body(content: Content) -> some View { content.frame(height: height) }
-}
-
