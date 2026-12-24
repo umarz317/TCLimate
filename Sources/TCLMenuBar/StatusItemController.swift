@@ -136,6 +136,7 @@ final class StatusItemController: NSObject {
         state.screenHeight = screen?.visibleFrame.height
         // Applies the screen's height cap and settles the layout before the window is placed.
         host.layoutSubtreeIfNeeded()
+        hideScrollbars(in: host)
         if height == 0 { height = host.fittingSize.height }
         place()
         state.isShown = true
@@ -189,8 +190,20 @@ final class StatusItemController: NSObject {
         let x = min(max(anchor?.minX ?? visible.maxX, visible.minX + 8), visible.maxX - Self.width - 8)
         let top = (anchor?.minY ?? visible.maxY) - Self.gap
         let frame = NSRect(x: x, y: top - height, width: Self.width, height: height)
+        hideScrollbars(in: host)
         guard frame != panel.frame else { return }
-        panel.setFrame(frame, display: true)
+        panel.setFrame(frame, display: false)
+    }
+
+    private func hideScrollbars(in view: NSView) {
+        if let scrollView = view as? NSScrollView {
+            if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
+            if scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = false }
+            if scrollView.hasHorizontalScroller { scrollView.hasHorizontalScroller = false }
+            scrollView.verticalScroller?.alphaValue = 0
+            scrollView.horizontalScroller?.alphaValue = 0
+        }
+        for subview in view.subviews { hideScrollbars(in: subview) }
     }
 
     /// Closes on a click in another app's window or menu bar item. While the sign-in form has focus, the password
